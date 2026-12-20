@@ -33,6 +33,12 @@ bool n3ds_stream_frame(u32 held, u32 down);
  */
 void n3ds_stream_stop(void);
 
+/** True if the last stream ended because the console was still busy with a previous Remote Play session. */
+bool n3ds_stream_ended_in_use(void);
+
+/** True if the last stream was ended because no picture arrived for a few seconds. */
+bool n3ds_stream_ended_frozen(void);
+
 const char *n3ds_stream_end_reason(void);
 
 #endif // CHIAKI_N3DS_STREAM_H

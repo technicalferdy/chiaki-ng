@@ -3,8 +3,11 @@
 /*
  * Audio output through the DSP (ndsp). chiaki's Opus decoder delivers
  * interleaved 16-bit PCM; each packet is copied into a free wave buffer.
- * At most MAX_QUEUED_MS of audio is queued, newer packets are dropped beyond
- * that, so network bursts can't build up permanent latency.
+ * The console's clock and the DSP's never match exactly, so the queue slowly
+ * grows or shrinks. Instead of dropping packets (an audible gap each time,
+ * about 3% of them before), the playback rate is nudged by 0.5% to keep the
+ * queue between QUEUE_LOW_MS and QUEUE_HIGH_MS. Packets are only dropped
+ * beyond MAX_QUEUED_MS, after a burst from the network.
  */
 
 #include "audio.h"
@@ -14,9 +17,12 @@
 #include <string.h>
 
 #define CHANNEL 0
-#define WAVE_BUFS 16
+#define WAVE_BUFS 24
 #define WAVE_BUF_MAX_SAMPLES 1024 // per channel; chiaki sends 480 (10 ms)
-#define MAX_QUEUED_MS 100
+#define MAX_QUEUED_MS 200
+#define QUEUE_LOW_MS 40
+#define QUEUE_HIGH_MS 90
+#define RATE_NUDGE 0.005f
 
 static ChiakiLog *mod_log;
 static bool ndsp_ok;
@@ -25,6 +31,7 @@ static ndspWaveBuf wave_bufs[WAVE_BUFS];
 static int16_t *pcm; // linear memory backing all wave buffers
 static int next_buf;
 static uint32_t dropped;
+static int rate_adjust; // -1 slower, 0 nominal, +1 faster playback
 
 bool n3ds_audio_init(ChiakiLog *log_)
 {
@@ -83,6 +90,7 @@ void n3ds_audio_settings_cb(uint32_t channels_, uint32_t rate_, void *user)
 	ndspChnReset(CHANNEL);
 	ndspChnSetInterp(CHANNEL, NDSP_INTERP_LINEAR);
 	ndspChnSetRate(CHANNEL, (float)rate);
+	rate_adjust = 0;
 	ndspChnSetFormat(CHANNEL, channels == 1 ? NDSP_FORMAT_MONO_PCM16 : NDSP_FORMAT_STEREO_PCM16);
 	float mix[12] = { 0 };
 	mix[0] = mix[1] = 1.0f; // front left / right
@@ -132,7 +140,14 @@ void n3ds_audio_frame_cb(int16_t *buf, size_t samples_count, void *user)
 				queued_samples += wave_bufs[i].nsamples;
 		ndspWaveBuf *wb = &wave_bufs[next_buf];
 		bool free = wb->status == NDSP_WBUF_DONE || wb->status == NDSP_WBUF_FREE;
-		if(!free || queued_samples * 1000 / rate > MAX_QUEUED_MS)
+		uint32_t queued_ms = queued_samples * 1000 / rate;
+		int adjust = queued_ms > QUEUE_HIGH_MS ? 1 : queued_ms < QUEUE_LOW_MS ? -1 : 0;
+		if(adjust != rate_adjust)
+		{
+			rate_adjust = adjust;
+			ndspChnSetRate(CHANNEL, (float)rate * (1.0f + adjust * RATE_NUDGE));
+		}
+		if(!free || queued_ms > MAX_QUEUED_MS)
 		{
 			dropped++;
 			return;

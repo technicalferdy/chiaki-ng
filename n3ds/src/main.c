@@ -328,6 +328,7 @@ static void wake_up(const HostEntry *host, const N3dsRegisteredHost *reg)
 static void restore_consoles(void)
 {
 	LightLock_Lock(&print_lock);
+	gfxSetWide(false); // streaming uses the 800x240 mode
 	consoleInit(GFX_TOP, &top_console);
 	consoleInit(GFX_BOTTOM, &bottom_console);
 	console_log = true;
@@ -337,9 +338,23 @@ static void restore_consoles(void)
 
 static unsigned volume_at_stream_start;
 
+/*
+ * Right after a stream ends, the console still counts the old session for a
+ * few seconds and answers "Remote Play is already in use": retry by itself.
+ */
+#define IN_USE_RETRIES 5
+#define IN_USE_RETRY_MS 2000
+static HostEntry retry_host;
+static int retries_left;
+static u64 retry_at; // 0: no retry pending
+#define FREEZE_RECONNECTS 3 // in a row, per stream started with A
+static int freeze_reconnects_left;
+static u64 stream_started_at;
+
 static void start_stream(const HostEntry *host, const N3dsRegisteredHost *reg)
 {
 	volume_at_stream_start = config.volume_percent;
+	stream_started_at = osGetTime();
 	uint8_t account_id[CHIAKI_PSN_ACCOUNT_ID_SIZE];
 	if(!n3ds_config_psn_account_id(&config, account_id))
 	{
@@ -372,7 +387,24 @@ static void stream_ended(void)
 	restore_consoles();
 	if(config.volume_percent != volume_at_stream_start)
 		n3ds_config_save(&config, CONFIG_PATH, &log_ctx);
-	set_status("%s", n3ds_stream_end_reason());
+	// a stream that played for a while earns its reconnects back
+	if(osGetTime() - stream_started_at > 60000)
+		freeze_reconnects_left = FREEZE_RECONNECTS;
+	if(n3ds_stream_ended_frozen() && freeze_reconnects_left > 0)
+	{
+		freeze_reconnects_left--;
+		retries_left = IN_USE_RETRIES; // the console may still hold the frozen session
+		retry_at = osGetTime() + IN_USE_RETRY_MS;
+		set_status("The picture froze, reconnecting to %s...", retry_host.name);
+	}
+	else if(n3ds_stream_ended_in_use() && retries_left > 0)
+	{
+		retries_left--;
+		retry_at = osGetTime() + IN_USE_RETRY_MS;
+		set_status("%s is still closing the last session, retrying...", retry_host.name);
+	}
+	else
+		set_status("%s", n3ds_stream_end_reason());
 	redraw = true;
 }
 
@@ -462,7 +494,13 @@ static void handle_input(u32 down)
 		else if(host.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY)
 			wake_up(&host, reg);
 		else
+		{
+			retry_host = host;
+			retries_left = IN_USE_RETRIES;
+			freeze_reconnects_left = FREEZE_RECONNECTS;
+			retry_at = 0;
 			start_stream(&host, reg);
+		}
 	}
 	else if(down & KEY_SELECT && reg)
 	{
@@ -512,7 +550,8 @@ int main(int argc, char **argv)
 	mkdir(DATA_DIR, 0777);
 	log_file = fopen(DATA_DIR "/log.txt", "w");
 
-	chiaki_log_init(&log_ctx, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, log_cb, NULL);
+	// info and up: debug output costs CPU time and Wi-Fi airtime while streaming
+	chiaki_log_init(&log_ctx, CHIAKI_LOG_ALL & ~(CHIAKI_LOG_VERBOSE | CHIAKI_LOG_DEBUG), log_cb, NULL);
 
 	bool model_ok = false;
 	APT_CheckNew3DS(&model_ok);
@@ -623,6 +662,21 @@ int main(int argc, char **argv)
 
 		if(down & KEY_START)
 			break;
+
+		if(retry_at && osGetTime() >= retry_at)
+		{
+			retry_at = 0;
+			N3dsRegisteredHost *reg = n3ds_config_find_host(&config, retry_host.host_id);
+			if(reg)
+				start_stream(&retry_host, reg);
+			if(streaming)
+				continue;
+		}
+		if(retry_at && (down & KEY_B))
+		{
+			retry_at = 0;
+			set_status("Stopped retrying");
+		}
 
 		if(__atomic_load_n(&regist_state, __ATOMIC_ACQUIRE) == REGIST_DONE)
 			finish_regist();

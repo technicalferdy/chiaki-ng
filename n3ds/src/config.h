@@ -16,7 +16,7 @@
 #define N3DS_BITRATE_STEP 250 // up to N3DS_BITRATE_COARSE
 #define N3DS_BITRATE_COARSE 2000
 #define N3DS_BITRATE_STEP_COARSE 500 // above it
-#define N3DS_BITRATE_DEFAULT 1000 // the 3DS Wi-Fi loses ~35% of a 2000 kbps stream
+#define N3DS_BITRATE_DEFAULT 4000 // clean at 60 fps on a good network; 6000 was too much for the 3DS Wi-Fi
 
 #define N3DS_VOLUME_MIN 100
 #define N3DS_VOLUME_MAX 400
@@ -42,8 +42,8 @@ typedef struct
 {
 	char psn_account_id[32]; // base64 of the 8-byte PSN account id
 	unsigned bitrate_kbps; // video bitrate requested from the console
-	unsigned fps; // 30 or 60
-	unsigned smoothing; // frames held in reserve: 0 (least delay) to 2 (smoothest)
+	unsigned fps; // 30 or 60 (default 60)
+	unsigned smoothing; // frames held in reserve: 0 (least delay) to 2 (smoothest, default)
 	unsigned volume_percent; // software audio gain
 	unsigned loss_report_max_percent;
 	N3dsRegisteredHost hosts[N3DS_CONFIG_HOSTS_MAX];

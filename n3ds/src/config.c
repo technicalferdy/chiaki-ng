@@ -27,8 +27,8 @@ void n3ds_config_init(N3dsConfig *config)
 {
 	memset(config, 0, sizeof(*config));
 	config->bitrate_kbps = N3DS_BITRATE_DEFAULT;
-	config->fps = 30;
-	config->smoothing = 1;
+	config->fps = 60;
+	config->smoothing = 2; // with less, frames that arrive in bunches show as hitches
 	config->volume_percent = N3DS_VOLUME_DEFAULT;
 	config->loss_report_max_percent = N3DS_LOSS_REPORT_DEFAULT;
 }

@@ -36,7 +36,6 @@ typedef struct
 	uint32_t last_decode_us;
 	uint32_t frames_no_picture;
 	uint32_t frames_dropped;
-	uint32_t white_frames;
 	uint32_t frames_skipped;
 } N3dsVideoStats;
 

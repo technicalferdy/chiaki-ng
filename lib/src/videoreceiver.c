@@ -9,6 +9,8 @@
 // While waiting for a requested IDR frame, request it again this often, in case the request
 // or the IDR frame itself was lost; otherwise the picture would stay frozen
 #define VIDEO_IDR_RETRY_INTERVAL_MS 1000
+// With enable_idr_on_frame_loss: at most one IDR request this often for missing frames
+#define VIDEO_IDR_ON_LOSS_INTERVAL_MS 1000
 
 static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *video_receiver);
 
@@ -60,6 +62,7 @@ CHIAKI_EXPORT void chiaki_video_receiver_init(ChiakiVideoReceiver *video_receive
 	chiaki_mutex_init(&video_receiver->waiting_for_idr_mutex, false);
 	video_receiver->waiting_for_idr = false;
 	video_receiver->idr_request_last_ms = 0;
+	video_receiver->idr_loss_request_last_ms = 0;
 	chiaki_mutex_init(&video_receiver->frames_lost_mutex, false);
 }
 
@@ -102,6 +105,28 @@ static void video_receiver_retry_idr_request(ChiakiVideoReceiver *video_receiver
 		CHIAKI_LOGI(video_receiver->log, "Still waiting for IDR frame, requested it again");
 	else
 		CHIAKI_LOGW(video_receiver->log, "Still waiting for IDR frame and the request could not be sent again: %s", chiaki_error_string(err));
+}
+
+/**
+ * With enable_idr_on_frame_loss: ask for a clean IDR frame after frames went
+ * missing, at most once per VIDEO_IDR_ON_LOSS_INTERVAL_MS. Decoding goes on
+ * meanwhile (unlike waiting_for_idr), so the picture smears instead of
+ * freezing until the IDR frame arrives.
+ */
+static void video_receiver_request_idr_on_loss(ChiakiVideoReceiver *video_receiver)
+{
+	if(!video_receiver->session->connect_info.enable_idr_on_frame_loss)
+		return;
+	uint64_t now_ms = chiaki_time_now_monotonic_ms();
+	if(video_receiver->idr_loss_request_last_ms
+		&& now_ms - video_receiver->idr_loss_request_last_ms < VIDEO_IDR_ON_LOSS_INTERVAL_MS)
+		return;
+	video_receiver->idr_loss_request_last_ms = now_ms;
+	ChiakiErrorCode err = stream_connection_send_idr_request(&video_receiver->session->stream_connection);
+	if(err == CHIAKI_ERR_SUCCESS)
+		CHIAKI_LOGI(video_receiver->log, "Frames missing, requested an IDR frame");
+	else
+		CHIAKI_LOGW(video_receiver->log, "Frames missing and the IDR request could not be sent: %s", chiaki_error_string(err));
 }
 
 CHIAKI_EXPORT bool chiaki_video_receiver_get_waiting_for_idr(ChiakiVideoReceiver *video_receiver)
@@ -196,6 +221,7 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 			err = stream_connection_send_corrupt_frame(&video_receiver->session->stream_connection, next_frame_expected, frame_index - 1);
 			if(err != CHIAKI_ERR_SUCCESS)
 				CHIAKI_LOGW(video_receiver->log, "Error sending corrupt frame.");
+			video_receiver_request_idr_on_loss(video_receiver);
 		}
 
 		video_receiver->frame_index_cur = frame_index;
@@ -320,6 +346,7 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 					video_receiver->frames_lost_total++;
 					chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
 					CHIAKI_LOGW(video_receiver->log, "Missing reference frame %d for decoding frame %d", (int)ref_frame_index, (int)video_receiver->frame_index_cur);
+					video_receiver_request_idr_on_loss(video_receiver);
 				}
 			}
 		}

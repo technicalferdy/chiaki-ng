@@ -27,7 +27,15 @@
 
 #define STREAM_RESOLUTION CHIAKI_VIDEO_RESOLUTION_PRESET_360p
 
-#define TOP_W 400
+// The top screen runs in its 800x240 mode while streaming: twice the pixels
+// across the same 400-pixel-wide panel, so each pixel is half as wide. The
+// 640 pixel wide video then keeps all its columns instead of being squeezed
+// into 400, which looks noticeably sharper.
+#define TOP_PIXELS_W 800
+// citro2d still lays out the top screen as 400x240 units in this mode (it
+// reuses its cached 400-wide projection, verified on device), so drawing
+// uses units while the GPU renders at the full 800 pixels across.
+#define TOP_W 400 // units
 #define TOP_H 240
 
 #define QUIT_HOLD_MS 1000
@@ -44,6 +52,18 @@ static ChiakiSession session;
 static ChiakiOpusDecoder opus;
 static bool audio_ok;
 static char end_reason[128];
+static bool ended_in_use;
+static bool ended_frozen;
+
+/*
+ * When the link back to the console fails, its request for a fresh keyframe
+ * never arrives and the picture stays frozen with the session still up. After
+ * FREEZE_MS without a decoded frame (once the first one was shown), end the
+ * stream so the caller can reconnect.
+ */
+#define FREEZE_MS 4000
+static uint32_t freeze_frames;
+static u64 freeze_since;
 
 static volatile bool connected;
 static volatile bool quit_received;
@@ -121,8 +141,13 @@ static bool gfx_init(void)
 	// citro2d screen targets output RGB8, while the text consoles leave the
 	// framebuffers in RGB565; switch them (this reallocates the framebuffers).
 	// The caller must stop printing to the consoles until they are re-created.
-	gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+	// The top screen is RGB565 because its framebuffers hold 400x240 pixels
+	// at up to 4 bytes: the 800x240 mode only fits at 2 bytes per pixel (at
+	// RGB8 the last third of the picture was missing). The video is RGB565
+	// anyway.
+	gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
 	gfxSetDoubleBuffering(GFX_TOP, true);
+	gfxSetWide(true);
 	gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
 	gfxSetDoubleBuffering(GFX_BOTTOM, true);
 	if(!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE))
@@ -133,9 +158,16 @@ static bool gfx_init(void)
 		return false;
 	}
 	C2D_Prepare();
-	top_target = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+	// C2D_CreateScreenTarget always outputs RGB8: make the top target by hand,
+	// with citro2d's transfer settings but RGB565 output
+	top_target = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, TOP_PIXELS_W, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+	if(top_target)
+		C3D_RenderTargetSetOutput(top_target, GFX_TOP, GFX_LEFT,
+			GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0)
+			| GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565)
+			| GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
 	bottom_target = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-	if(!n3ds_panel_init())
+	if(!top_target || !bottom_target || !n3ds_panel_init())
 	{
 		C2D_Fini();
 		C3D_Fini();
@@ -184,6 +216,7 @@ static void gfx_fini(void)
 	C2D_Fini();
 	C3D_Fini();
 	top_target = bottom_target = NULL;
+	gfxSetWide(false); // the text console expects the normal 400x240 mode
 }
 
 static void teardown(void)
@@ -207,6 +240,10 @@ bool n3ds_stream_start(ChiakiLog *log_, const char *host_addr, const N3dsRegiste
 	volume_percent = volume_percent_;
 	mod_log = log_;
 	end_reason[0] = '\0';
+	ended_in_use = false;
+	ended_frozen = false;
+	freeze_frames = 0;
+	freeze_since = 0;
 	connected = false;
 	quit_received = false;
 	quit_reason = CHIAKI_QUIT_REASON_NONE;
@@ -235,6 +272,7 @@ bool n3ds_stream_start(ChiakiLog *log_, const char *host_addr, const N3dsRegiste
 	memcpy(info.psn_account_id, psn_account_id, sizeof(info.psn_account_id));
 	info.packet_loss_max = loss_report_max_percent / 100.0;
 	info.enable_idr_on_fec_failure = true;
+	info.enable_idr_on_frame_loss = true;
 
 	if(!n3ds_video_init(mod_log, info.video_profile.width, info.video_profile.height))
 	{
@@ -390,7 +428,8 @@ static void draw_frame(void)
 	C2D_SceneBegin(top_target);
 	if(have_frame)
 	{
-		// fit to the screen width, keeping the aspect ratio (640x360 -> 400x225)
+		// fit to the screen width, keeping the aspect ratio: 640x360 becomes
+		// 400x225 units, rendered as 800x225 pixels
 		float scale = (float)TOP_W / video_subtex.width;
 		float y = (TOP_H - video_subtex.height * scale) / 2.0f;
 		C2D_DrawImageAt(video_image, 0.0f, y, 0.5f, NULL, scale, scale);
@@ -437,10 +476,10 @@ static void log_stats(void)
 	n3ds_video_get_stats(&st);
 	float fps = (st.frames_decoded - stats_last_frames) * 1000.0f / (float)(now - stats_last);
 
-	CHIAKI_LOGI(mod_log, "Stream: %.1f fps, decode %lu us, %lu decode errors, %lu dropped, %lu skipped for pacing, %lu white, %ld lost in transit, peak packet loss %.1f%%", fps,
+	CHIAKI_LOGI(mod_log, "Stream: %.1f fps, decode %lu us, %lu decode errors, %lu dropped, %lu skipped for pacing, %ld lost in transit, peak packet loss %.1f%%", fps,
 		(unsigned long)st.last_decode_us, (unsigned long)st.decode_errors, (unsigned long)st.frames_dropped,
 		(unsigned long)st.frames_skipped,
-		(unsigned long)st.white_frames, (long)(session.stream_connection.video_receiver ? chiaki_video_receiver_get_frames_lost_total(session.stream_connection.video_receiver) : 0),
+		(long)(session.stream_connection.video_receiver ? chiaki_video_receiver_get_frames_lost_total(session.stream_connection.video_receiver) : 0),
 		stats_loss_max * 100.0f);
 	stats_loss_max = 0.0f;
 	stats_last = now;
@@ -478,6 +517,7 @@ bool n3ds_stream_frame(u32 held, u32 down)
 
 	if(quit_received)
 	{
+		ended_in_use = quit_reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE;
 		if(chiaki_quit_reason_is_error(quit_reason))
 			snprintf(end_reason, sizeof(end_reason), "Stream ended: %s", chiaki_quit_reason_string(quit_reason));
 		else
@@ -492,6 +532,25 @@ bool n3ds_stream_frame(u32 held, u32 down)
 		snprintf(end_reason, sizeof(end_reason), "Wi-Fi connection lost");
 		teardown();
 		return false;
+	}
+
+	{
+		N3dsVideoStats st;
+		n3ds_video_get_stats(&st);
+		u64 now = osGetTime();
+		if(st.frames_decoded != freeze_frames || !freeze_since)
+		{
+			freeze_frames = st.frames_decoded;
+			freeze_since = now;
+		}
+		else if(st.frames_decoded > 0 && now - freeze_since > FREEZE_MS)
+		{
+			CHIAKI_LOGE(mod_log, "Stream: no picture for %u s, reconnecting", FREEZE_MS / 1000);
+			snprintf(end_reason, sizeof(end_reason), "The picture froze");
+			ended_frozen = true;
+			teardown();
+			return false;
+		}
 	}
 
 	N3dsPanelInput panel;
@@ -535,6 +594,16 @@ bool n3ds_stream_frame(u32 held, u32 down)
 	draw_frame();
 	log_stats();
 	return true;
+}
+
+bool n3ds_stream_ended_frozen(void)
+{
+	return ended_frozen;
+}
+
+bool n3ds_stream_ended_in_use(void)
+{
+	return ended_in_use;
 }
 
 void n3ds_stream_stop(void)

@@ -60,10 +60,8 @@ static uint8_t *nal_buf;
 static size_t nal_buf_size;
 
 static volatile uint32_t frames_decoded, decode_errors, last_decode_us;
-static uint32_t frames_seen; // access units received, for logging the first few
 static volatile uint32_t frames_no_picture; // access units MVD produced no picture for
 static volatile uint32_t frames_dropped; // queue full: the decoder fell behind
-static volatile uint32_t white_frames; // decoded frames that came out pure white
 
 // queue between chiaki's network thread and the decoder thread
 typedef struct
@@ -122,10 +120,8 @@ bool n3ds_video_init(ChiakiLog *log_, unsigned int width, unsigned int height)
 	display_buf = NO_BUF;
 	frames_skipped = 0;
 	frames_decoded = decode_errors = last_decode_us = 0;
-	frames_seen = 0;
 	frames_no_picture = 0;
 	frames_dropped = 0;
-	white_frames = 0;
 	queue_head = queue_count = 0;
 	LightLock_Init(&queue_lock);
 	LightSemaphore_Init(&queue_sem, 0, QUEUE_SLOTS);
@@ -295,22 +291,6 @@ static size_t find_start_code(const uint8_t *buf, size_t size, size_t pos, size_
 	return size;
 }
 
-/** True if every sampled pixel of the picture is pure white. */
-static bool frame_is_white(const uint8_t *frame)
-{
-	const uint16_t *px = (const uint16_t *)frame;
-	for(unsigned row = 1; row < 8; row++)
-	{
-		unsigned y = video_height * row / 8;
-		const uint16_t *line = px + y * N3DS_VIDEO_BUF_W;
-		GSPGPU_InvalidateDataCache((void *)line, video_width * 2);
-		for(unsigned col = 1; col < 8; col++)
-			if(line[video_width * col / 8] != 0xffff)
-				return false;
-	}
-	return true;
-}
-
 /*
  * MVD takes one NAL unit per call, starting with a 3-byte 00 00 01 prefix
  * (as in the devkitPro mvd example), and reports a finished picture with a
@@ -327,13 +307,6 @@ static void decode_access_unit(const uint8_t *buf, size_t buf_size)
 		return;
 	}
 	u64 start = svcGetSystemTick();
-	bool log_nals = frames_seen < 3;
-	frames_seen++;
-
-	// "type:status" of each NAL unit, for logging odd frames
-	char trace[96];
-	size_t trace_len = 0;
-	trace[0] = '\0';
 
 	bool picture = false;
 	size_t code_len;
@@ -357,10 +330,6 @@ static void decode_access_unit(const uint8_t *buf, size_t buf_size)
 
 		unsigned nal_type = buf[payload] & 0x1f;
 		Result rc = mvdstdProcessVideoFrame(nal_buf, payload_size + 3, 0, NULL);
-		if(trace_len < sizeof(trace) - 8)
-			trace_len += snprintf(trace + trace_len, sizeof(trace) - trace_len, "%u:%lx ", nal_type, rc & 0xf);
-		if(log_nals)
-			CHIAKI_LOGI(mod_log, "Video: NAL type %u, %u bytes -> 0x%05lx", nal_type, (unsigned)payload_size, rc);
 		if(!MVD_CHECKNALUPROC_SUCCESS(rc))
 		{
 			decode_errors++;
@@ -392,13 +361,6 @@ static void decode_access_unit(const uint8_t *buf, size_t buf_size)
 		if(decode_errors <= 5 || decode_errors % 100 == 0)
 			CHIAKI_LOGW(mod_log, "Video: render error 0x%08lx", rc);
 		return;
-	}
-	if(frame_is_white(frame_bufs[target]))
-	{
-		white_frames++;
-		if(white_frames <= 20)
-			CHIAKI_LOGW(mod_log, "Video: white frame #%lu (%u bytes, NAL type:status %s)",
-				(unsigned long)white_frames, (unsigned)buf_size, trace);
 	}
 	LightLock_Lock(&bufs_lock);
 	if(queued_count == QUEUED_MAX)
@@ -503,6 +465,5 @@ void n3ds_video_get_stats(N3dsVideoStats *stats)
 	stats->last_decode_us = last_decode_us;
 	stats->frames_no_picture = frames_no_picture;
 	stats->frames_dropped = frames_dropped;
-	stats->white_frames = white_frames;
 	stats->frames_skipped = frames_skipped;
 }
