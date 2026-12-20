@@ -23,6 +23,10 @@ typedef struct chiaki_stop_pipe_t
 {
 #ifdef _WIN32
 	WSAEVENT event;
+#elif defined(__3DS__)
+	// The 3DS has no pipe/socketpair and its socket service doesn't do
+	// loopback, so a stop is just a flag that select polls (see stoppipe.c).
+	volatile uint32_t stopped;
 #elif defined(__SWITCH__)
 	// due to a lack pipe/event/socketpair
 	// on switch env, we use a physical socket

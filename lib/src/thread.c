@@ -69,6 +69,33 @@ int64_t get_thread_limit()
 }
 #endif
 
+#if defined(__3DS__)
+#include <3ds.h>
+
+/*
+ * libctru starts threads at the lowest priority (0x3F), below the main
+ * thread (0x30). The network threads then only run when nothing else on the
+ * core wants to, and the socket buffer overflows: whole bursts of video
+ * packets got lost. Run chiaki's threads just above the main thread instead;
+ * they spend nearly all their time waiting on sockets.
+ */
+#define CHIAKI_N3DS_THREAD_PRIORITY 0x2F
+
+typedef struct
+{
+	ChiakiThreadFunc func;
+	void *arg;
+} N3dsThreadStart;
+
+static void *n3ds_thread_start(void *user)
+{
+	N3dsThreadStart start = *(N3dsThreadStart *)user;
+	free(user);
+	svcSetThreadPriority(CUR_THREAD_HANDLE, CHIAKI_N3DS_THREAD_PRIORITY);
+	return start.func(start.arg);
+}
+#endif
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_create(ChiakiThread *thread, ChiakiThreadFunc func, void *arg)
 {
 #if _WIN32
@@ -83,7 +110,23 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_create(ChiakiThread *thread, ChiakiT
 	if(get_thread_limit() <= 1)
 		return CHIAKI_ERR_THREAD;
 #endif
+#if defined(__3DS__)
+	// libctru's default thread stack is 32 KiB, too small for e.g. libopus
+	N3dsThreadStart *start = malloc(sizeof(N3dsThreadStart));
+	if(!start)
+		return CHIAKI_ERR_MEMORY;
+	start->func = func;
+	start->arg = arg;
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, 128 * 1024);
+	int r = pthread_create(&thread->thread, &attr, n3ds_thread_start, start);
+	pthread_attr_destroy(&attr);
+	if(r != 0)
+		free(start);
+#else
 	int r = pthread_create(&thread->thread, NULL, func, arg);
+#endif
 	if(r != 0)
 		return CHIAKI_ERR_THREAD;
 #endif
@@ -300,7 +343,7 @@ static void set_timeout(struct timespec *timeout, uint64_t ms_from_now)
 }
 #endif
 
-#if !__APPLE__ && !__SWITCH__
+#if !__APPLE__ && !__SWITCH__ && !__3DS__
 CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_timedjoin(ChiakiThread *thread, void **retval, uint64_t timeout_ms)
 {
 #if _WIN32

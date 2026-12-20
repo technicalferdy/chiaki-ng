@@ -55,7 +55,7 @@ if(NOT CHIAKI_USE_SYSTEM_JERASURE)
 	add_library(Jerasure::Jerasure ALIAS jerasure)
 endif()
 
-if (NOT CHIAKI_IS_SWITCH) 
+if (NOT CHIAKI_IS_SWITCH AND NOT CHIAKI_IS_N3DS)
 	if(NOT CHIAKI_USE_SYSTEM_CURL) 
 		##################
 		# libcurl (with experimental WebSocket support enabled)

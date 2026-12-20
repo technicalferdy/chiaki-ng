@@ -66,6 +66,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
 	stream_connection->session = session;
 	stream_connection->log = session->log;
 	stream_connection->packet_loss_max = packet_loss_max;
+	stream_connection->target_bitrate = 0;
 
 	stream_connection->ecdh_secret = NULL;
 	stream_connection->gkcrypt_remote = NULL;
@@ -693,6 +694,10 @@ static void stream_connection_takion_data_idle(ChiakiStreamConnection *stream_co
 	case tkproto_TakionMessage_PayloadType_CONNECTIONQUALITY:
 	{
 		tkproto_ConnectionQualityPayload q = msg.connection_quality_payload;
+		if(q.target_bitrate != stream_connection->target_bitrate)
+			CHIAKI_LOGI(stream_connection->log, "StreamConnection: console target bitrate %d (was %d), rtt %.1f, loss %lld",
+				(int)q.target_bitrate, (int)stream_connection->target_bitrate, q.rtt, (long long)q.loss);
+		stream_connection->target_bitrate = q.target_bitrate;
 		CHIAKI_LOGV(
 			stream_connection->log,
 			"StreamConnection received connection quality: target_bitrate=%d, "

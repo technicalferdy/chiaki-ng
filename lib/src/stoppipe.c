@@ -13,18 +13,61 @@
 #include <sys/select.h>
 #endif
 
+#if defined(__3DS__)
+#include <chiaki/time.h>
+#include <errno.h>
+#include <time.h>
+
+// libctru sends every socket call of the process over a single session to the
+// SOC service, so one thread blocked in select() stalls the socket calls of all
+// other threads. Never block in select(): poll without a timeout, check the stop
+// flag and sleep for a slice in between.
+#define CHIAKI_N3DS_SELECT_SLICE_NS 1000000 // 1 ms
+
+static ChiakiErrorCode n3ds_stop_pipe_select_single(ChiakiStopPipe *stop_pipe, chiaki_socket_t fd, bool write, uint64_t timeout_ms)
+{
+	uint64_t start_ms = chiaki_time_now_monotonic_ms();
+	while(1)
+	{
+		if(__atomic_load_n(&stop_pipe->stopped, __ATOMIC_ACQUIRE))
+			return CHIAKI_ERR_CANCELED;
+
+		if(!CHIAKI_SOCKET_IS_INVALID(fd))
+		{
+			fd_set fds;
+			FD_ZERO(&fds);
+			FD_SET(fd, &fds);
+			struct timeval zero = { 0, 0 };
+			int r = select(fd + 1, write ? NULL : &fds, write ? &fds : NULL, NULL, &zero);
+			if(r < 0 && errno != EINTR)
+				return CHIAKI_ERR_UNKNOWN;
+			if(r > 0 && FD_ISSET(fd, &fds))
+				return CHIAKI_ERR_SUCCESS;
+		}
+
+		if(timeout_ms != UINT64_MAX && chiaki_time_now_monotonic_ms() - start_ms >= timeout_ms)
+			return CHIAKI_ERR_TIMEOUT;
+
+		struct timespec slice = { 0, CHIAKI_N3DS_SELECT_SLICE_NS };
+		nanosleep(&slice, NULL);
+	}
+}
+#endif
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_stop_pipe_init(ChiakiStopPipe *stop_pipe)
 {
 #ifdef _WIN32
 	stop_pipe->event = WSACreateEvent();
 	if(stop_pipe->event == WSA_INVALID_EVENT)
 		return CHIAKI_ERR_UNKNOWN;
+#elif defined(__3DS__)
+	__atomic_store_n(&stop_pipe->stopped, 0, __ATOMIC_RELEASE);
 #elif defined(__SWITCH__)
 	// currently pipe or socketpare are not available on switch
 	// use a custom udp socket as pipe
 
 	// struct sockaddr_in addr;
-	int addr_size = sizeof(stop_pipe->addr);
+	socklen_t addr_size = sizeof(stop_pipe->addr);
 
 	stop_pipe->fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if(stop_pipe->fd < 0)
@@ -63,6 +106,8 @@ CHIAKI_EXPORT void chiaki_stop_pipe_fini(ChiakiStopPipe *stop_pipe)
 {
 #ifdef _WIN32
 	WSACloseEvent(stop_pipe->event);
+#elif defined(__3DS__)
+	(void)stop_pipe;
 #elif defined(__SWITCH__)
 	close(stop_pipe->fd);
 #else
@@ -75,6 +120,8 @@ CHIAKI_EXPORT void chiaki_stop_pipe_stop(ChiakiStopPipe *stop_pipe)
 {
 #ifdef _WIN32
 	WSASetEvent(stop_pipe->event);
+#elif defined(__3DS__)
+	__atomic_store_n(&stop_pipe->stopped, 1, __ATOMIC_RELEASE);
 #elif defined(__SWITCH__)
 	// send to local socket (FIXME MSG_CONFIRM)
 	sendto(stop_pipe->fd, "\x00", 1, 0,
@@ -86,7 +133,9 @@ CHIAKI_EXPORT void chiaki_stop_pipe_stop(ChiakiStopPipe *stop_pipe)
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_stop_pipe_select_single(ChiakiStopPipe *stop_pipe, chiaki_socket_t fd, bool write, uint64_t timeout_ms)
 {
-#ifdef _WIN32
+#if defined(__3DS__)
+	return n3ds_stop_pipe_select_single(stop_pipe, fd, write, timeout_ms);
+#elif defined(_WIN32)
 	WSAEVENT events[2];
 	DWORD events_count = 1;
 	events[0] = stop_pipe->event;
@@ -260,6 +309,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stop_pipe_reset(ChiakiStopPipe *stop_pipe)
 #ifdef _WIN32
 	BOOL r = WSAResetEvent(stop_pipe->event);
 	return r ? CHIAKI_ERR_SUCCESS : CHIAKI_ERR_UNKNOWN;
+#elif defined(__3DS__)
+	__atomic_store_n(&stop_pipe->stopped, 0, __ATOMIC_RELEASE);
+	return CHIAKI_ERR_SUCCESS;
 #elif defined(__SWITCH__)
 	//FIXME
 	uint8_t v;

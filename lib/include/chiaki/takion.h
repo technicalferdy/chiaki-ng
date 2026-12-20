@@ -157,6 +157,8 @@ typedef struct chiaki_takion_t
 	bool video_queue_initialized;
 	int64_t video_queue_head_wait_start_us;
 	uint64_t video_queue_head_wait_seq_num;
+	/** AV packets given up on in the reorder queue (never arrived); read with __atomic_load_n */
+	uint64_t av_packets_skipped;
 	ChiakiTakionSendBuffer send_buffer;
 	/**
 	 * send_buffer only exists from the end of the handshake until the receive loop ends.

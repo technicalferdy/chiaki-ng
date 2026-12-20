@@ -162,11 +162,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_discovery_init(ChiakiDiscovery *discovery, 
 		socklen_t len = 0;
 		if(family == AF_INET6)
 		{
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__3DS__)
 			struct in6_addr anyaddr = IN6ADDR_ANY_INIT;
 #endif
 			struct sockaddr_in6 *addr = (struct sockaddr_in6 *)&discovery->local_addr;
-#ifndef __SWITCH__
+#if !defined(__SWITCH__) && !defined(__3DS__)
 			addr->sin6_addr = anyaddr;
 #else
 			addr->sin6_addr = in6addr_any;
@@ -210,10 +210,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_discovery_init(ChiakiDiscovery *discovery, 
 		return CHIAKI_ERR_NETWORK;
 	}
 
+#if !defined(__3DS__) // libctru: SO_BROADCAST is a no-op placeholder (0), broadcast works without it
 	const int broadcast = 1;
 	r = setsockopt(discovery->socket, SOL_SOCKET, SO_BROADCAST, (const void *)&broadcast, sizeof(broadcast));
 	if(r < 0)
 		CHIAKI_LOGE(discovery->log, "Discovery failed to setsockopt SO_BROADCAST");
+#endif
 
 //#ifdef __FreeBSD__
 //	const int onesbcast = 1;
@@ -340,9 +342,11 @@ static void *discovery_thread_func(void *user)
 		}
 
 		char buf[512];
-		struct sockaddr client_addr;
-		socklen_t client_addr_size = sizeof(client_addr);
-		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, &client_addr, &client_addr_size);
+		// sockaddr_storage: on some platforms (3DS) struct sockaddr is too small for an IPv4 address
+		struct sockaddr_storage client_addr_storage;
+		struct sockaddr *client_addr_ptr = (struct sockaddr *)&client_addr_storage;
+		socklen_t client_addr_size = sizeof(client_addr_storage);
+		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, client_addr_ptr, &client_addr_size);
 		if(n < 0)
 		{
 			CHIAKI_LOGE(discovery->log, "Discovery thread failed to read from socket");
@@ -362,7 +366,7 @@ static void *discovery_thread_func(void *user)
 
 		char addr_buf[64];
 		ChiakiDiscoveryHost response;
-		err = chiaki_discovery_srch_response_parse(&response, &client_addr, addr_buf, sizeof(addr_buf), buf, n);
+		err = chiaki_discovery_srch_response_parse(&response, client_addr_ptr, addr_buf, sizeof(addr_buf), buf, n);
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGI(discovery->log, "Discovery Response invalid");
@@ -394,9 +398,11 @@ static void *discovery_thread_func_oneshot(void *user)
 		}
 
 		char buf[512];
-		struct sockaddr client_addr;
-		socklen_t client_addr_size = sizeof(client_addr);
-		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, &client_addr, &client_addr_size);
+		// sockaddr_storage: on some platforms (3DS) struct sockaddr is too small for an IPv4 address
+		struct sockaddr_storage client_addr_storage;
+		struct sockaddr *client_addr_ptr = (struct sockaddr *)&client_addr_storage;
+		socklen_t client_addr_size = sizeof(client_addr_storage);
+		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, client_addr_ptr, &client_addr_size);
 		if(n < 0)
 		{
 			CHIAKI_LOGE(discovery->log, "Discovery thread failed to read from socket");
@@ -416,7 +422,7 @@ static void *discovery_thread_func_oneshot(void *user)
 
 		char addr_buf[64];
 		ChiakiDiscoveryHost response;
-		err = chiaki_discovery_srch_response_parse(&response, &client_addr, addr_buf, sizeof(addr_buf), buf, n);
+		err = chiaki_discovery_srch_response_parse(&response, client_addr_ptr, addr_buf, sizeof(addr_buf), buf, n);
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGI(discovery->log, "Discovery Response invalid");

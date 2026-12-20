@@ -23,7 +23,7 @@
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH__) || defined(__3DS__)
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -189,6 +189,32 @@ static ChiakiErrorCode takion_recv_message_cookie_ack(ChiakiTakion *takion);
 static void takion_handle_packet_av(ChiakiTakion *takion, uint8_t base_type, uint8_t *buf, size_t buf_size);
 static ChiakiErrorCode takion_read_extra_sock_messages(ChiakiTakion *takion);
 
+/**
+ * Sets the socket receive buffer to the advertised window (a_rwnd).
+ * The 3DS socket service refuses buffers that large, so there the request is
+ * halved until it's accepted, down to 8 KiB.
+ * @return the setsockopt result of the last attempt
+ */
+static int takion_set_rcvbuf(ChiakiTakion *takion)
+{
+	int rcvbuf_val = (int)takion->a_rwnd;
+	int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
+#if defined(__3DS__)
+	while(r < 0 && rcvbuf_val > 0x2000)
+	{
+		rcvbuf_val /= 2;
+		r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
+	}
+	int actual = 0;
+	socklen_t actual_len = sizeof(actual);
+	getsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, &actual, &actual_len);
+	// Don't ask the 3DS for more: with a 512 KiB buffer (and 4 MiB of socket
+	// memory) its socket service returned corrupted datagrams.
+	CHIAKI_LOGI(takion->log, "Takion socket receive buffer: set %d bytes, reported %d", rcvbuf_val, actual);
+#endif
+	return r;
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, ChiakiTakionConnectInfo *info, chiaki_socket_t *sock)
 {
 	ChiakiErrorCode ret = CHIAKI_ERR_SUCCESS;
@@ -261,8 +287,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 			CHIAKI_LOGE(takion->log, "Takion had problem reading extra messages from socket using PSN Connection with error: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
 			goto error_sock;
 		}
-		const int rcvbuf_val = takion->a_rwnd;
-		int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
+		int r = takion_set_rcvbuf(takion);
 		if(r < 0)
 		{
 			CHIAKI_LOGE(takion->log, "Takion failed to setsockopt SO_RCVBUF: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
@@ -349,8 +374,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 			ret = CHIAKI_ERR_NETWORK;
 			goto error_pipe;
 		}
-		const int rcvbuf_val = takion->a_rwnd;
-		int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
+		int r = takion_set_rcvbuf(takion);
 		if(r < 0)
 		{
 			CHIAKI_LOGE(takion->log, "Takion failed to setsockopt SO_RCVBUF: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
@@ -1054,6 +1078,7 @@ static void takion_av_queue_flush_with_timeout(ChiakiTakion *takion, ChiakiReord
 			(unsigned long long)queue->seq_num_add(queue->begin, skipped));
 		queue->begin = queue->seq_num_add(queue->begin, skipped);
 		queue->count -= skipped;
+		__atomic_add_fetch(&takion->av_packets_skipped, skipped, __ATOMIC_RELAXED);
 		*head_wait_start_us = 0;
 		made_progress = true;
 	}
@@ -1102,6 +1127,7 @@ static void *takion_thread_func(void *user)
 	takion->video_queue_initialized = false;
 	takion->video_queue_head_wait_start_us = 0;
 	takion->video_queue_head_wait_seq_num = 0;
+	__atomic_store_n(&takion->av_packets_skipped, 0, __ATOMIC_RELAXED);
 
 	uint32_t seq_num_remote_initial;
 	if(takion_handshake(takion, &seq_num_remote_initial) != CHIAKI_ERR_SUCCESS)

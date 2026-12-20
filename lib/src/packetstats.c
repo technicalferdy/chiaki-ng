@@ -68,8 +68,16 @@ CHIAKI_EXPORT void chiaki_packet_stats_get(ChiakiPacketStats *stats, bool reset,
 	//		(unsigned long long)stats->gen_lost);
 
 	// seq
-	uint64_t seq_diff = stats->seq_max - stats->seq_min; // overflow on purpose if max < min
-	uint64_t seq_lost = stats->seq_received > seq_diff ? seq_diff : seq_diff - stats->seq_received;
+	// packets expected since the last reset, with 16-bit wrap-around
+	uint64_t seq_diff = (ChiakiSeqNum16)(stats->seq_max - stats->seq_min);
+	// Upstream counted all seq_diff packets as lost when every one of them had
+	// arrived (received > diff ? diff : ...), so the loss reported to the
+	// console spiked to 30-40% on a clean link. Nothing is lost when at least
+	// as many arrived as were expected. A huge gap (the first window, which
+	// starts from seq_min = 0) says nothing about loss either.
+	uint64_t seq_lost = 0;
+	if(stats->seq_received < seq_diff && seq_diff - stats->seq_received < 0x1000)
+		seq_lost = seq_diff - stats->seq_received;
 	*received += stats->seq_received;
 	*lost += seq_lost;
 

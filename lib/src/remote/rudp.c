@@ -8,7 +8,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) || defined(__3DS__)
 #include <sys/socket.h>
 #endif
 

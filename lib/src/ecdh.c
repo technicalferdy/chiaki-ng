@@ -97,8 +97,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ecdh_set_local_key(ChiakiECDH *ecdh, const 
 	if(r != 0)
 		return CHIAKI_ERR_UNKNOWN;
 
-	// regen key
-	r = mbedtls_ecdh_gen_public(&ecdh->ctx.grp, &ecdh->ctx.d, &ecdh->ctx.Q, mbedtls_ctr_drbg_random, &ecdh->drbg);
+	// Don't call mbedtls_ecdh_gen_public() here: it generates a new random key
+	// pair and overwrites the one just loaded. Check the pair matches instead.
+	r = mbedtls_ecp_check_privkey(&ecdh->ctx.grp, &ecdh->ctx.d);
 	if(r != 0)
 		return CHIAKI_ERR_UNKNOWN;
 

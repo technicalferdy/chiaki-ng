@@ -14,6 +14,7 @@ option(CHIAKI_ENABLE_CLI "Enable CLI for Chiaki" ON)
 option(CHIAKI_ENABLE_GUI "Enable Qt GUI" ON)
 option(CHIAKI_ENABLE_ANDROID "Enable Android (Use only as part of the Gradle Project)" OFF)
 option(CHIAKI_ENABLE_BOREALIS "Enable Borealis GUI (For Nintendo Switch or PC)" OFF)
+option(CHIAKI_ENABLE_N3DS "Enable the New Nintendo 3DS frontend (use with cmake/n3ds.cmake)" OFF)
 tri_option(CHIAKI_ENABLE_SETSU "Enable libsetsu for touchpad input from controller" AUTO)
 tri_option(CHIAKI_ENABLE_STEAMDECK_NATIVE "Enable sdeck for native gyro and haptic feedback from Steam Deck" ON)
 option(CHIAKI_LIB_ENABLE_OPUS "Use Opus as part of Chiaki Lib" ON)
@@ -54,6 +55,7 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "games")
 include(CPack)
 
 set(CHIAKI_IS_SWITCH ${NSWITCH})
+set(CHIAKI_IS_N3DS ${N3DS})
 
 if(APPLE)
 	if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64")
@@ -78,6 +80,25 @@ if(CHIAKI_IS_SWITCH)
 	# force mbedtls as crypto lib
 	set(CHIAKI_LIB_ENABLE_MBEDTLS ON)
 	add_definitions(-D__SWITCH__)
+endif()
+
+if(CHIAKI_IS_N3DS)
+	# devkitARM already defines __3DS__.
+	# mbedtls is the only crypto lib available, and remote play over the
+	# internet needs libs that don't exist for 3DS (curl with WebSocket
+	# support, miniupnpc, libevent), so the port is LAN only.
+	set(CHIAKI_LIB_ENABLE_MBEDTLS ON)
+	set(CHIAKI_ENABLE_RUDP OFF)
+	set(CHIAKI_ENABLE_FFMPEG_DECODER OFF)
+	set(CHIAKI_ENABLE_PI_DECODER OFF)
+	set(CHIAKI_ENABLE_SPEEX OFF)
+	set(CHIAKI_ENABLE_SETSU OFF)
+	set(CHIAKI_ENABLE_STEAMDECK_NATIVE OFF)
+	set(CHIAKI_ENABLE_STEAM_SHORTCUT OFF)
+	set(CHIAKI_ENABLE_GUI OFF)
+	set(CHIAKI_ENABLE_CLI OFF)
+	set(CHIAKI_ENABLE_TESTS OFF)
+	set(CHIAKI_USE_SYSTEM_CURL OFF)
 endif()
 
 if(CHIAKI_USE_SYSTEM_JERASURE)
@@ -296,4 +317,8 @@ endif()
 
 if(CHIAKI_ENABLE_BOREALIS)
 	add_subdirectory(switch)
+endif()
+
+if(CHIAKI_ENABLE_N3DS)
+	add_subdirectory(n3ds)
 endif()

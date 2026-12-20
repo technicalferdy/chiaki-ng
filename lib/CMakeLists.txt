@@ -95,6 +95,12 @@ if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 	list(APPEND SOURCE_FILES src/aia_openssl.c)
 endif()
 
+if(CHIAKI_IS_N3DS)
+	# LAN only: replace the PSN/internet holepunch code with stubs.
+	list(REMOVE_ITEM SOURCE_FILES src/remote/holepunch.c)
+	list(APPEND SOURCE_FILES src/remote/holepunch_stub.c)
+endif()
+
 if(CHIAKI_ENABLE_FFMPEG_DECODER)
 	list(APPEND HEADER_FILES include/chiaki/ffmpegdecoder.h)
 	list(APPEND SOURCE_FILES src/ffmpegdecoder.c)
@@ -128,6 +134,13 @@ if(CMAKE_C_COMPILER_ID STREQUAL GNU OR CMAKE_C_COMPILER_ID STREQUAL Clang)
 	target_compile_options(chiaki-lib PRIVATE -Wall)
 endif()
 
+if(CHIAKI_IS_N3DS)
+	# IPv6 types missing from libctru, see the header for details
+	target_compile_options(chiaki-lib PUBLIC -include "${CMAKE_SOURCE_DIR}/n3ds/compat/chiaki_n3ds_compat.h")
+	# public headers include mbedtls headers, which live in the 3DS portlibs
+	target_include_directories(chiaki-lib PUBLIC "${PORTLIBS}/include")
+endif()
+
 add_dependencies(chiaki-lib chiaki-pb)
 set_target_properties(chiaki-lib PROPERTIES OUTPUT_NAME chiaki)
 
@@ -147,7 +160,9 @@ target_include_directories(chiaki-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/includ
 find_package(Threads REQUIRED)
 target_link_libraries(chiaki-lib Threads::Threads)
 
-if(CHIAKI_LIB_JSONC_EXTERNAL_PROJECT)
+if(CHIAKI_IS_N3DS)
+	# no json-c, miniupnpc, libevent or curl: only holepunch.c uses them
+elseif(CHIAKI_LIB_JSONC_EXTERNAL_PROJECT)
 	target_link_libraries(chiaki-lib json-c)
 	target_include_directories(chiaki-lib PRIVATE "${JSONC_PREFIX_INCLUDE_DIR}")
 	target_include_directories(chiaki-lib PRIVATE "${json-c_BINARY_DIR}")
@@ -162,7 +177,8 @@ else()
 	target_link_libraries(chiaki-lib PkgConfig::json-c)
 endif()
 
-if(CHIAKI_LIB_MINIUPNPC_EXTERNAL_PROJECT)
+if(CHIAKI_IS_N3DS)
+elseif(CHIAKI_LIB_MINIUPNPC_EXTERNAL_PROJECT)
 	target_link_libraries(chiaki-lib libminiupnpc-static)
 	target_include_directories(chiaki-lib PRIVATE "${MINIUPNPC_PREFIX_INCLUDE_DIR}")
 else()
@@ -171,7 +187,7 @@ else()
 	target_link_libraries(chiaki-lib PkgConfig::MINIUPNPC)
 endif()
 
-if(NOT CHIAKI_IS_SWITCH AND NOT CHIAKI_ENABLE_ANDROID)
+if(NOT CHIAKI_IS_SWITCH AND NOT CHIAKI_IS_N3DS AND NOT CHIAKI_ENABLE_ANDROID)
 	find_program(PKG_CONFIG_EXECUTABLE pkg-config)
 	if(PKG_CONFIG_EXECUTABLE)
 		pkg_search_module(LIBEVENT libevent QUIET IMPORTED_TARGET)
@@ -185,7 +201,9 @@ if(NOT CHIAKI_IS_SWITCH AND NOT CHIAKI_ENABLE_ANDROID)
 	endif()
 endif()
 
-target_link_libraries(chiaki-lib CURL::libcurl)
+if(NOT CHIAKI_IS_N3DS)
+	target_link_libraries(chiaki-lib CURL::libcurl)
+endif()
 
 if(CHIAKI_LIB_ENABLE_MBEDTLS)
 	if(CHIAKI_LIB_MBEDTLS_EXTERNAL_PROJECT)

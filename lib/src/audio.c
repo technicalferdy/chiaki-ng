@@ -8,7 +8,7 @@
 #include <netinet/in.h>
 #endif
 
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__3DS__)
 #include <arpa/inet.h>
 #endif
 

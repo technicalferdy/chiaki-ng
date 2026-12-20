@@ -22,6 +22,13 @@ static void *congestion_control_thread_func(void *user)
 		uint64_t received;
 		uint64_t lost;
 		chiaki_packet_stats_get(control->stats, true, &received, &lost);
+		// Packets that never arrived at all can be missing from the stats above
+		// (whole frames lost never reach the frame processor), so the console
+		// heard of no loss and kept its bitrate on a lossy link. Count them too.
+		uint64_t skipped = __atomic_load_n(&control->takion->av_packets_skipped, __ATOMIC_RELAXED);
+		if(skipped > control->av_skipped_counted)
+			lost += skipped - control->av_skipped_counted;
+		control->av_skipped_counted = skipped;
 		ChiakiTakionCongestionPacket packet = { 0 };
 		uint64_t total = received + lost;
 		control->packet_loss = total > 0 ? (double)lost / total : 0;
@@ -49,6 +56,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_congestion_control_start(ChiakiCongestionCo
 	control->stats = stats;
 	control->packet_loss_max = packet_loss_max;
 	control->packet_loss = 0;
+	control->av_skipped_counted = __atomic_load_n(&takion->av_packets_skipped, __ATOMIC_RELAXED);
 
 	ChiakiErrorCode err = chiaki_bool_pred_cond_init(&control->stop_cond);
 	if(err != CHIAKI_ERR_SUCCESS)
