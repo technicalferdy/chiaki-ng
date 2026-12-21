@@ -108,15 +108,25 @@ static void video_receiver_retry_idr_request(ChiakiVideoReceiver *video_receiver
 }
 
 /**
- * With enable_idr_on_frame_loss: ask for a clean IDR frame after frames went
- * missing, at most once per VIDEO_IDR_ON_LOSS_INTERVAL_MS. Decoding goes on
- * meanwhile (unlike waiting_for_idr), so the picture smears instead of
- * freezing until the IDR frame arrives.
+ * With enable_idr_on_frame_loss: after frames went missing, ask for a clean
+ * IDR frame and skip P-frames until it arrives (as after an FEC failure).
+ *
+ * Decoding on is not safe for every decoder: P-frames name their reference
+ * by position in the decoder's list of recent frames, and a decoder that
+ * does not fill in the frames it never got (the 3DS hardware decoder)
+ * resolves those positions to the wrong pictures. The picture then turns
+ * washed out and blurry in patches until the console has refreshed every
+ * part of it. A short freeze is better than that.
  */
 static void video_receiver_request_idr_on_loss(ChiakiVideoReceiver *video_receiver)
 {
 	if(!video_receiver->session->connect_info.enable_idr_on_frame_loss)
 		return;
+	if(chiaki_video_receiver_get_waiting_for_idr(video_receiver))
+	{
+		video_receiver_retry_idr_request(video_receiver);
+		return;
+	}
 	uint64_t now_ms = chiaki_time_now_monotonic_ms();
 	if(video_receiver->idr_loss_request_last_ms
 		&& now_ms - video_receiver->idr_loss_request_last_ms < VIDEO_IDR_ON_LOSS_INTERVAL_MS)
@@ -124,7 +134,10 @@ static void video_receiver_request_idr_on_loss(ChiakiVideoReceiver *video_receiv
 	video_receiver->idr_loss_request_last_ms = now_ms;
 	ChiakiErrorCode err = stream_connection_send_idr_request(&video_receiver->session->stream_connection);
 	if(err == CHIAKI_ERR_SUCCESS)
-		CHIAKI_LOGI(video_receiver->log, "Frames missing, requested an IDR frame");
+	{
+		chiaki_video_receiver_set_waiting_for_idr(video_receiver, true);
+		CHIAKI_LOGI(video_receiver->log, "Frames missing, waiting for a requested IDR frame");
+	}
 	else
 		CHIAKI_LOGW(video_receiver->log, "Frames missing and the IDR request could not be sent: %s", chiaki_error_string(err));
 }

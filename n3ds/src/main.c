@@ -8,7 +8,8 @@
  * with "3dslink -s", mirrored to the PC.
  *
  * Controls: Up/Down select a console, A registers it (PIN) or wakes it up,
- * X sets the PSN account id, SELECT forgets a registration, START quits.
+ * X sets the PSN account id, holding SELECT for 2 s forgets a registration,
+ * START quits.
  */
 
 #include <3ds.h>
@@ -195,9 +196,9 @@ static void draw(void)
 		if(!registered)
 			hint = "A: register";
 		else if(e->state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY)
-			hint = "A: wake up   SELECT: forget";
+			hint = "A: wake up   hold SELECT: forget";
 		else
-			hint = "A: stream   SELECT: forget";
+			hint = "A: stream   hold SELECT: forget";
 	}
 	LightLock_Unlock(&hosts_lock);
 
@@ -380,8 +381,11 @@ static void start_stream(const HostEntry *host, const N3dsRegisteredHost *reg)
 	}
 }
 
+static u64 list_shown_at;
+
 static void stream_ended(void)
 {
+	list_shown_at = osGetTime();
 	aptSetSleepAllowed(true);
 	streaming = false;
 	restore_consoles();
@@ -407,6 +411,8 @@ static void stream_ended(void)
 		set_status("%s", n3ds_stream_end_reason());
 	redraw = true;
 }
+
+static void forget_on_hold(const HostEntry *host);
 
 static void handle_input(u32 down)
 {
@@ -502,12 +508,48 @@ static void handle_input(u32 down)
 			start_stream(&host, reg);
 		}
 	}
-	else if(down & KEY_SELECT && reg)
+	else if(reg)
+		forget_on_hold(&host);
+}
+
+/*
+ * Forgetting a registration takes a 2 s hold of SELECT, started on this
+ * screen: SELECT is also half of the quit combo, and a single press right
+ * after a stream once deleted the registration.
+ */
+#define FORGET_HOLD_MS 2000
+#define AFTER_STREAM_IGNORE_MS 1000
+static u64 forget_hold_start; // 0: not holding
+
+static void forget_on_hold(const HostEntry *host)
+{
+	u32 held = hidKeysHeld();
+	u32 down = hidKeysDown();
+	u64 now = osGetTime();
+	if(!(held & KEY_SELECT))
 	{
-		n3ds_config_remove_host(&config, host.host_id);
-		n3ds_config_save(&config, CONFIG_PATH, &log_ctx);
-		set_status("Forgot the registration of %s", host.name);
+		if(forget_hold_start)
+		{
+			forget_hold_start = 0;
+			set_status("Kept the registration of %s", host->name);
+		}
+		return;
 	}
+	if(!forget_hold_start)
+	{
+		// only a press made on this screen counts
+		if(!(down & KEY_SELECT) || now - list_shown_at < AFTER_STREAM_IGNORE_MS)
+			return;
+		forget_hold_start = now;
+		set_status("Keep holding SELECT to forget %s...", host->name);
+		return;
+	}
+	if(now - forget_hold_start < FORGET_HOLD_MS)
+		return;
+	forget_hold_start = 0;
+	n3ds_config_remove_host(&config, host->host_id);
+	n3ds_config_save(&config, CONFIG_PATH, &log_ctx);
+	set_status("Forgot the registration of %s", host->name);
 }
 
 /*

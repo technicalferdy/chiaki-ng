@@ -60,6 +60,7 @@ static uint8_t *nal_buf;
 static size_t nal_buf_size;
 
 static volatile uint32_t frames_decoded, decode_errors, last_decode_us;
+static bool sps_logged;
 static volatile uint32_t frames_no_picture; // access units MVD produced no picture for
 static volatile uint32_t frames_dropped; // queue full: the decoder fell behind
 
@@ -120,6 +121,7 @@ bool n3ds_video_init(ChiakiLog *log_, unsigned int width, unsigned int height)
 	display_buf = NO_BUF;
 	frames_skipped = 0;
 	frames_decoded = decode_errors = last_decode_us = 0;
+	sps_logged = false;
 	frames_no_picture = 0;
 	frames_dropped = 0;
 	queue_head = queue_count = 0;
@@ -329,6 +331,17 @@ static void decode_access_unit(const uint8_t *buf, size_t buf_size)
 		GSPGPU_FlushDataCache(nal_buf, payload_size + 3);
 
 		unsigned nal_type = buf[payload] & 0x1f;
+		if(nal_type == 7 && !sps_logged)
+		{
+			// the sequence parameter set carries the colour description
+			// (range, primaries, transfer, matrix): log it once per stream
+			sps_logged = true;
+			char hex[3 * 64 + 1];
+			size_t n = payload_size < 64 ? payload_size : 64;
+			for(size_t i = 0; i < n; i++)
+				snprintf(hex + i * 3, 4, "%02x ", buf[payload + i]);
+			CHIAKI_LOGI(mod_log, "Video: SPS (%u bytes): %s", (unsigned)payload_size, hex);
+		}
 		Result rc = mvdstdProcessVideoFrame(nal_buf, payload_size + 3, 0, NULL);
 		if(!MVD_CHECKNALUPROC_SUCCESS(rc))
 		{

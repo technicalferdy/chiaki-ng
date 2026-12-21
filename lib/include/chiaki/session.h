@@ -89,9 +89,10 @@ typedef struct chiaki_connect_info_t
 	uint8_t psn_account_id[CHIAKI_PSN_ACCOUNT_ID_SIZE];
 	double packet_loss_max;
 	bool enable_idr_on_fec_failure;
-	// Also request an IDR frame when whole frames are missing, instead of only
-	// decoding on from an older reference frame (which smears until the
-	// console sends a clean frame). Rate limited.
+	// When whole frames are missing, request an IDR frame and skip P-frames
+	// until it arrives, instead of decoding on from an older reference frame.
+	// For decoders that don't fill in missing frames, where decoding on
+	// leaves washed out, blurry patches.
 	bool enable_idr_on_frame_loss;
 } ChiakiConnectInfo;
 
